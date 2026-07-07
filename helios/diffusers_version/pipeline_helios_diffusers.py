@@ -649,6 +649,7 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
         callback_on_step_end: Callable[[int, int], None] | PipelineCallback | MultiPipelineCallbacks | None = None,
         callback_on_step_end_tensor_inputs: list[str] = ["latents"],
         progress_bar=None,
+        stage_preview_sink: list | None = None,
     ):
         batch_size, num_channel, num_frames, height, width = latents.shape
         latents = latents.permute(0, 2, 1, 3, 4).reshape(batch_size * num_frames, num_channel, height, width)
@@ -801,6 +802,11 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
 
                 i += 1
 
+            # group-inference-style intermediate prediction: the completed latents of this
+            # pyramid stage (at its native, reduced resolution) BEFORE the next stage upsamples.
+            if stage_preview_sink is not None and i_s < pyramid_num_stages - 1:
+                stage_preview_sink.append((i_s, latents.clone()))
+
         return latents
 
     @property
@@ -885,6 +891,7 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
         resume_state: dict | None = None,
         num_chunks: int | None = None,
         return_state: bool = False,
+        return_stage_previews: bool = False,
     ):
         r"""
         The call function to the pipeline for generation.
@@ -995,6 +1002,7 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
         self._attention_kwargs = attention_kwargs
         self._current_timestep = None
         self._interrupt = False
+        self.last_stage_previews = [] if return_stage_previews else None
 
         device = self._execution_device
         vae_dtype = self.vae.dtype
@@ -1288,6 +1296,7 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                     else sum(pyramid_num_inference_steps_list)
                 )
 
+            _chunk_preview_sink = [] if return_stage_previews else None
             with self.progress_bar(total=num_inference_steps) as progress_bar:
                 if is_enable_stage2:
                     latents = self.stage2_sample(
@@ -1316,6 +1325,7 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                         callback_on_step_end=callback_on_step_end,
                         callback_on_step_end_tensor_inputs=callback_on_step_end_tensor_inputs,
                         progress_bar=progress_bar,
+                        stage_preview_sink=_chunk_preview_sink,
                     )
                 else:
                     latents = self.stage1_sample(
@@ -1358,6 +1368,17 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                     + latents_mean
                 )
                 current_video = self.vae.decode(current_latents, return_dict=False)[0]
+                if return_stage_previews and _chunk_preview_sink:
+                    if not hasattr(self, "last_stage_previews") or self.last_stage_previews is None:
+                        self.last_stage_previews = []
+                    _chunk_previews = {}
+                    for _si, _plat in _chunk_preview_sink:
+                        _pl = _plat.to(vae_dtype) / latents_std + latents_mean
+                        _pv = self.vae.decode(_pl, return_dict=False)[0]
+                        _chunk_previews[_si] = self.video_processor.postprocess_video(_pv, output_type="np")
+                        del _pl, _pv
+                    self.last_stage_previews.append(_chunk_previews)
+                    _chunk_preview_sink = [] if return_stage_previews else None
 
                 if history_video is None:
                     history_video = current_video

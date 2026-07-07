@@ -50,6 +50,9 @@ def main():
     ap.add_argument("--enable_compile", action="store_true")
     ap.add_argument("--warmup", action="store_true")
     ap.add_argument("--seed_base", type=int, default=-1, help=">=0 for reproducible seeds; <0 = random")
+    ap.add_argument("--save_previews", action="store_true",
+                    help="also save pyramid stage-boundary x0 previews (stage0 quarter-res, "
+                         "stage1 half-res) as full-length mp4s under <output_dir>/previews/")
     args = ap.parse_args()
 
     assert torch.cuda.is_available()
@@ -85,7 +88,8 @@ def main():
                       pyramid_num_inference_steps_list=args.pyramid_steps, is_amplify_first_chunk=True,
                       num_latent_frames_per_chunk=9, history_sizes=[16, 2, 1], keep_first_frame=True,
                       image_noise_sigma_min=0.111, image_noise_sigma_max=0.135,
-                      output_type="np", return_dict=False)
+                      output_type="np", return_dict=False,
+                      return_stage_previews=args.save_previews)
 
     # ---- untimed warmup: one full generation compiles first-chunk + resume-chunk graphs ----
     if args.enable_compile and args.warmup:
@@ -113,6 +117,17 @@ def main():
         torch.cuda.synchronize(); dt = time.perf_counter() - t0
         frames = frames_to_uint8(video_np)
         write_mp4(frames, str(out_dir / f"seed{s}.mp4"))
+        if args.save_previews and getattr(pipe, "last_stage_previews", None):
+            # concat per stage across chunks (drop 1 overlap frame after the first chunk)
+            per_stage = {}
+            for c_idx, chunk_prevs in enumerate(pipe.last_stage_previews):
+                for si, vnp in chunk_prevs.items():
+                    f8 = frames_to_uint8(vnp)
+                    per_stage.setdefault(si, []).append(f8 if c_idx == 0 else f8[1:])
+            for si, parts in per_stage.items():
+                pdir = out_dir / "previews" / f"stage{si}"
+                pdir.mkdir(parents=True, exist_ok=True)
+                write_mp4(torch.cat(parts, 0), str(pdir / f"seed{s}.mp4"))
         per_seed.append({"seed": s, "gen_s": round(dt, 2), "frames": int(frames.shape[0])})
         print(f"[gen] seed{s}: {dt:.2f}s  ({frames.shape[0]} frames)")
     torch.cuda.synchronize(); total = time.perf_counter() - t_all
