@@ -59,8 +59,10 @@ from select_diverse_videos import (  # noqa: E402
 )
 from sam2_common import best_box, detect_boxes_with_gdino  # noqa: E402
 from motion_terms import (  # noqa: E402
-    appearance_distance_matrix, camera_compensate, hybrid_binary, motion_binary, motion_unary,
+    appearance_distance_matrix, camera_compensate, compensated_flow_warp, dino_frame_features,
+    dino_patch_distance_matrix, hybrid_binary, motion_binary, motion_unary,
 )
+from qip_solver import solve_qip  # noqa: E402
 
 NEG = ("Bright tones, overexposed, static, blurred details, subtitles, style, works, paintings, "
        "images, static, overall gray, worst quality, low quality, JPEG compression residue, ugly, "
@@ -322,6 +324,9 @@ def main():
         text_emb = F.normalize(_clip_tensor(m_clip.get_text_features(**_txt)), dim=-1)  # [1, D]
     CLIP_MEAN = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
     CLIP_STD = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
+    if args.motion_select:
+        from transformers import AutoModel
+        m_dino = AutoModel.from_pretrained("facebook/dinov2-base").to(device).eval()
 
     # ---------------- WARMUP (untimed): trigger all torch.compile so the timed loop is
     # fully warm and compile time is EXCLUDED from the per-stage measurements. Runs the
@@ -408,8 +413,11 @@ def main():
             cur = frames_u8[s].shape[0]
             start = max(0, prev_count[s] - 1)            # include 1 boundary frame for ci>0
             window = frames_u8[s][start:cur]             # uint8 [win,3,H,W]
-            new_flow = compute_flow_raft(raft, window, device, batch=8,
-                                         num_flow_updates=8, compute_dtype=torch.bfloat16)  # [2,win-1,H,W]
+            if args.motion_select:                       # camera-removed flow (homography+warp, IDT)
+                new_flow = compensated_flow_warp(raft, window, masks[s][start:cur], device)
+            else:
+                new_flow = compute_flow_raft(raft, window, device, batch=8,
+                                             num_flow_updates=8, compute_dtype=torch.bfloat16)  # [2,win-1,H,W]
             flow_acc[s] = new_flow if flow_acc[s] is None else torch.cat([flow_acc[s], new_flow], dim=1)
             assert flow_acc[s].shape[1] == cur - 1, f"flow seam mismatch {flow_acc[s].shape[1]} vs {cur-1}"
             prev_count[s] = cur
@@ -421,9 +429,7 @@ def main():
         Hf, Wf = flow_acc[alive[0]].shape[-2:]
         motion, combined, bgmask = [], [], []
         for s in alive:
-            f = flow_acc[s].to(device)
-            if args.motion_select:
-                f = camera_compensate(f, masks[s], model=args.camera_model)  # remove camera ego-motion
+            f = flow_acc[s].to(device)   # motion_select: already camera-compensated (flow stage)
             h = min(args.horizon, f.shape[1])
             disp, vis = compute_horizon_displacement(f, h)
             fg_red = _resize_mask(_reduce_or(masks[s].to(device), h), Hf, Wf)
@@ -433,28 +439,21 @@ def main():
         N = len(alive)
         D = np.zeros((N, N), dtype=np.float64)
         if args.motion_select:
-            # Raw scores + fixed scale constants (prior-work convention; pool-independent ruler)
+            # FINAL objective: max sum(Eo) + lam*sum(0.5*Ed + 0.5*DINO); exact when feasible
             motD = np.zeros((N, N), dtype=np.float64)
             for i in range(N):
                 for j in range(i + 1, N):
                     motD[i, j] = motD[j, i] = motion_binary(motion[i], motion[j],
                                                             combined[i] & combined[j])
-            # appearance term (CLIP, incremental cache) so the binary D also spreads look-alikes
-            for s in alive:
-                cur = frames_u8[s].shape[0]
-                if clip_count[s] < cur:
-                    new = clip_embed(frames_u8[s][clip_count[s]:cur], m_clip, text_emb,
-                                     CLIP_MEAN, CLIP_STD, device)
-                    clip_emb[s] = new if clip_emb[s] is None else torch.cat([clip_emb[s], new], dim=0)
-                    clip_count[s] = cur
-            A = torch.cat([F.normalize(clip_emb[s].mean(0, keepdim=True), dim=-1) for s in alive], 0)
-            D = hybrid_binary(motD, appearance_distance_matrix(A), args.w_motion, args.w_appear)
-            eos = [motion_unary(motion[i], combined[i], bgmask[i]) for i in range(N)]
-            Eo = np.array([e[0] for e in eos]); Es = np.array([e[1] for e in eos])
-            Edir = np.array([e[2] for e in eos])
-            u = args.w_o * np.clip(Eo / args.eo_scale, 0, None) \
-                + args.w_s * np.clip(1.0 - Es / args.es_scale, 0, 1) \
-                + args.w_dir * (1.0 - Edir)
+            feats = []
+            for s_ in alive:
+                cur = frames_u8[s_].shape[0]
+                cidx = torch.linspace(0, cur - 1, 8).round().long().tolist()
+                feats.append(dino_frame_features(frames_u8[s_][cidx], m_dino, device))
+            D = args.w_motion * motD + args.w_appear * dino_patch_distance_matrix(feats)
+            Hd, Wd = motion[0].shape[-2:]
+            dimt = torch.tensor([Wd, Hd], dtype=motion[0].dtype, device=motion[0].device).view(2, 1, 1, 1)
+            u = np.array([motion_unary(motion[i] / dimt, combined[i], bgmask[i])[0] for i in range(N)])
         else:
             for i in range(N):
                 for j in range(i + 1, N):
@@ -468,8 +467,8 @@ def main():
                     clip_emb[s] = new if clip_emb[s] is None else torch.cat([clip_emb[s], new], dim=0)
                     clip_count[s] = cur
             u = np.array([float((clip_emb[s] @ text_emb.T).mean().item()) for s in alive], dtype=np.float32)
-        if args.motion_select:   # raw scores, fixed scales (prior-work convention)
-            keep_local = qip_greedy(u, D, K[ci], args.lambda_score)
+        if args.motion_select:   # group-inference solver (gurobi), fallback exhaustive/greedy
+            keep_local, _how = solve_qip(u, D, K[ci], args.lambda_score)
         else:                    # legacy CLIP path keeps its original pool-relative min-max
             keep_local = qip_greedy(_minmax(u), _minmax(D), K[ci], args.lambda_score)
         kept = [alive[i] for i in sorted(keep_local)]

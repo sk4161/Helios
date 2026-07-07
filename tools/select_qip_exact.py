@@ -12,9 +12,11 @@
 Exact enumeration (C(N,k) feasible for k=4, N<=~100): no greedy approximation.
 Descriptors come from dump_mm_descriptors.py.
 """
-import argparse, itertools, json, shutil
+import argparse, json, shutil, sys
 from pathlib import Path
 import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from qip_solver import solve_qip
 
 
 def main():
@@ -32,12 +34,9 @@ def main():
     Eo, Ed, App, seeds = d[f"Eo{args.horizon}"], d[f"D{args.horizon}"], d["appD"], d["seeds"]
     N = len(Eo)
     D = args.w_ed * Ed + args.w_app * App
-    combos = np.array(list(itertools.combinations(range(N), args.k)))
-    F = Eo[combos].sum(1) + args.lam * np.triu(
-        D[combos[:, :, None], combos[:, None, :]], 1).sum((1, 2))
-    S = combos[int(np.argmax(F))]
+    S, how = solve_qip(Eo, D, args.k, args.lam)
     sel = sorted(int(seeds[i]) for i in S)
-    print(f"exact optimum over {len(combos)} sets: seeds {sel}  objective={F.max():.4f}")
+    print(f"optimum ({how}): seeds {sel}")
 
     if args.video_dir and args.output_dir:
         out = Path(args.output_dir); out.mkdir(parents=True, exist_ok=True)
