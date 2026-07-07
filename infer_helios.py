@@ -514,6 +514,8 @@ def main():
             if len(seeds) > 1:
                 print(f"=== Generating with seed {seed}/{len(seeds)-1} ===")
 
+            torch.cuda.synchronize()
+            _gen_t0 = time.perf_counter()
             with torch.no_grad():
                 output = pipe(
                     prompt=prompt,
@@ -550,6 +552,14 @@ def main():
                     interpolation_steps=args.interpolation_steps,
                     interpolate_time_list=interpolate_time_list,
                 ).frames[0]
+
+            torch.cuda.synchronize()
+            _gen_dt = time.perf_counter() - _gen_t0
+            _n_frames = len(output)
+            print(
+                f"[FPS] seed={seed} generated {_n_frames} frames in {_gen_dt:.3f}s "
+                f"-> {_n_frames / _gen_dt:.2f} FPS (end-to-end pipeline, excl. model load)"
+            )
 
             if not args.enable_parallelism or rank == 0:
                 output_path = os.path.join(
