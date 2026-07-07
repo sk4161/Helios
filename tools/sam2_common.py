@@ -29,19 +29,27 @@ def detect_boxes_with_gdino(image, text, gdino_model, device,
     amp = str(device).startswith("cuda") and use_amp
     with torch.inference_mode(), torch.autocast("cuda", torch.bfloat16, enabled=amp):
         outputs = model(**inputs)
-    res = processor.post_process_grounded_object_detection(
-        outputs, threshold=box_thr, text_threshold=text_thr,
-        target_sizes=[image.size[::-1]],
-    )[0]
-    boxes = res["boxes"].cpu().numpy()
-    scores = res["scores"].cpu().numpy()
-    labels = res["text_labels"] if "text_labels" in res else res.get("labels", [])
+    # threshold cascade: stylized/occluded subjects can score below the default 0.35;
+    # re-post-process the same forward pass at lower thresholds before giving up
+    boxes = scores = labels = None
+    for bt, tt in [(box_thr, text_thr), (0.25, 0.2), (0.15, 0.15)]:
+        res = processor.post_process_grounded_object_detection(
+            outputs, threshold=bt, text_threshold=tt,
+            target_sizes=[image.size[::-1]],
+        )[0]
+        if len(res["boxes"]) > 0:
+            if (bt, tt) != (box_thr, text_thr):
+                print(f"[gdino] no boxes at thr={box_thr}; fell back to thr={bt}")
+            boxes = res["boxes"].cpu().numpy()
+            scores = res["scores"].cpu().numpy()
+            labels = res["text_labels"] if "text_labels" in res else res.get("labels", [])
+            break
     del model, processor
     if str(device).startswith("cuda"):
         torch.cuda.empty_cache()
-    if len(boxes) == 0:
+    if boxes is None:
         raise RuntimeError(f"GroundingDINO found no boxes for prompt {text!r} "
-                           "(try lowering --box_threshold or rephrasing)")
+                           "even at threshold 0.15 (rephrase the prompt)")
     return boxes, scores, labels
 
 

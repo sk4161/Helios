@@ -47,6 +47,7 @@ def main():
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--num_frames", type=int, default=99)        # 3 chunks -> 97 px frames
     ap.add_argument("--pyramid_steps", type=int, nargs="+", default=[2, 2, 2])
+    ap.add_argument("--guidance_scale", type=float, default=1.0)
     ap.add_argument("--enable_compile", action="store_true")
     ap.add_argument("--warmup", action="store_true")
     ap.add_argument("--seed_base", type=int, default=-1, help=">=0 for reproducible seeds; <0 = random")
@@ -84,7 +85,7 @@ def main():
     image = load_image(args.image_path).resize((args.width, args.height))
 
     gen_kwargs = dict(prompt=args.prompt, negative_prompt=None, height=args.height, width=args.width,
-                      num_frames=args.num_frames, guidance_scale=1.0, is_enable_stage2=True,
+                      num_frames=args.num_frames, guidance_scale=args.guidance_scale, is_enable_stage2=True,
                       pyramid_num_inference_steps_list=args.pyramid_steps, is_amplify_first_chunk=True,
                       num_latent_frames_per_chunk=9, history_sizes=[16, 2, 1], keep_first_frame=True,
                       image_noise_sigma_min=0.111, image_noise_sigma_max=0.135,

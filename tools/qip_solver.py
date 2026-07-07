@@ -15,6 +15,26 @@ EXACT_LIMIT = 2_000_000
 
 def solve_qip(u: np.ndarray, D: np.ndarray, k: int, lam: float):
     """maximize sum u_i x_i + lam * sum_{i<j} D_ij x_i x_j, sum x = k. Returns (indices, how)."""
+    u = np.asarray(u, dtype=float).copy()
+    D = np.asarray(D, dtype=float).copy()
+    # non-finite descriptors (e.g. empty subject mask -> NaN Eo/Ed) crash gurobi and
+    # poison the fallbacks; treat them as "no signal": worst unary, zero diversity credit
+    if not (np.isfinite(u).all() and np.isfinite(D).all()):
+        n_bad = int((~np.isfinite(u)).sum() + (~np.isfinite(D)).sum())
+        fin = u[np.isfinite(u)]
+        u[~np.isfinite(u)] = fin.min() if fin.size else 0.0
+        D[~np.isfinite(D)] = 0.0
+        print(f"[qip_solver] sanitized {n_bad} non-finite entries (u->min, D->0)")
+    idx, how = _solve(u, D, k, lam)
+    if len(idx) != k:  # a solver returning short output must never silently shrink the pool
+        print(f"[qip_solver] solver returned {len(idx)} != k={k}; filling by top-u")
+        rest = [i for i in np.argsort(-u) if i not in idx]
+        idx = sorted(list(idx) + [int(i) for i in rest[: k - len(idx)]])
+        how += "+fill"
+    return idx, how
+
+
+def _solve(u, D, k, lam):
     try:
         if str(_GI) not in sys.path:
             sys.path.insert(0, str(_GI))
