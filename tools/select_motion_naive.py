@@ -23,8 +23,8 @@ from sam2_common import best_box, detect_boxes_with_gdino  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 import progressive_pruning as pp  # sam2_track, _reduce_or, _resize_mask, _minmax, patch_vos_compile_mode, clip_embed  # noqa: E402
 from motion_terms import (  # noqa: E402
-    appearance_distance_matrix, camera_compensate, compensated_flow_warp, hybrid_binary,
-    motion_binary, motion_unary,
+    appearance_distance_matrix, camera_compensate, compensated_flow_warp, dino_frame_features,
+    dino_patch_distance_matrix, hybrid_binary, motion_binary, motion_unary,
 )
 from diffusers.utils import load_image  # noqa: E402
 
@@ -38,13 +38,24 @@ def main():
     ap.add_argument("--output_dir", required=True)
     ap.add_argument("--k", type=int, default=4)
     ap.add_argument("--horizon", type=int, default=4)
-    ap.add_argument("--lambda_score", type=float, default=2.0)
+    ap.add_argument("--lambda_score", type=float, default=1.5,
+                    help="group-inference default (their 64->4 configs use 1.5)")
     ap.add_argument("--w_o", type=float, default=0.5)
-    ap.add_argument("--w_s", type=float, default=0.5)
+    ap.add_argument("--w_s", type=float, default=0.25)
+    ap.add_argument("--w_dir", type=float, default=0.25,
+                    help="weight on the Es direction-consistency term (MotionModes)")
     ap.add_argument("--w_motion", type=float, default=0.5, help="binary D weight on subject-motion diversity")
     ap.add_argument("--w_appear", type=float, default=0.5, help="binary D weight on appearance (CLIP) diversity")
+    # Fixed scale constants (prior-work convention: raw scores + fixed normalization, NO
+    # pool-relative min-max — group-inference feeds raw scores to its QIP; MotionModes uses a
+    # fixed max_magnitude). Pool-independent => same ruler for naive and progressive.
+    ap.add_argument("--eo_scale", type=float, default=5.0, help="fixed Eo scale (px)")
+    ap.add_argument("--es_scale", type=float, default=2.5, help="fixed Es scale")
     ap.add_argument("--clip_model", default="openai/clip-vit-base-patch32")
     ap.add_argument("--clip_frames", type=int, default=8)
+    ap.add_argument("--appearance", default="clip", choices=["clip", "dino"],
+                    help="appearance-diversity term: clip = global CLIP embedding cosine; dino = "
+                         "group-inference-style DINOv2 patch-aligned distance (finer, layout-aware)")
     ap.add_argument("--camera_model", default="homography", choices=["median", "affine", "homography"],
                     help="camera model for the subtract path (and the warp path's fit)")
     ap.add_argument("--compensation", default="warp", choices=["subtract", "warp"],
@@ -76,20 +87,27 @@ def main():
     predictor = build_sam2_video_predictor(args.sam2_cfg, args.sam2_ckpt, device=device, vos_optimized=True)
     sys.path[:] = saved; os.chdir(cwd)
 
-    # CLIP for the appearance-diversity term in the binary D (full-frame, mean over sampled frames)
-    from transformers import CLIPModel
-    m_clip = CLIPModel.from_pretrained(args.clip_model).to(device).eval()
-    CLIP_MEAN = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
-    CLIP_STD = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
+    # appearance model for the binary D's appearance-diversity term
+    if args.appearance == "dino":
+        from transformers import AutoModel
+        m_app = AutoModel.from_pretrained("facebook/dinov2-base").to(device).eval()
+    else:
+        from transformers import CLIPModel
+        m_clip = CLIPModel.from_pretrained(args.clip_model).to(device).eval()
+        CLIP_MEAN = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
+        CLIP_STD = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
 
-    disps, combs, Eo, Es, bg_pre, bg_post, appear = [], [], [], [], [], [], []
+    disps, combs, Eo, Es, Edir, bg_pre, bg_post, appear = [], [], [], [], [], [], [], []
     for p in paths:
         buf = PyVideoReader(str(p), threads=0).decode()
         frames = torch.from_numpy(buf).permute(0, 3, 1, 2).contiguous()       # [T,3,H,W] uint8
         T = frames.shape[0]
         cidx = torch.linspace(0, T - 1, min(args.clip_frames, T)).round().long().tolist()
-        a = pp.clip_embed(frames[cidx], m_clip, None, CLIP_MEAN, CLIP_STD, device).mean(0, keepdim=True)
-        appear.append(F.normalize(a, dim=-1))                                 # [1, D] full-frame appearance
+        if args.appearance == "dino":
+            appear.append(dino_frame_features(frames[cidx], m_app, device))   # [k, P, C] patch feats
+        else:
+            a = pp.clip_embed(frames[cidx], m_clip, None, CLIP_MEAN, CLIP_STD, device).mean(0, keepdim=True)
+            appear.append(F.normalize(a, dim=-1))                             # [1, D] full-frame appearance
         masks = pp.sam2_track(predictor, str(p), bbox, device)                # [T,H,W] bool cpu
         flow = compute_flow_raft(raft, frames, device, batch=8, num_flow_updates=8,
                                  compute_dtype=torch.bfloat16).to(device)     # [2,T-1,H,W]
@@ -109,30 +127,32 @@ def main():
         fg_red = pp._resize_mask(pp._reduce_or(masks.to(device), h), disp.shape[-2], disp.shape[-1])
         comb = fg_red & vis                                                    # fg & visible (binary D)
         bg_comb = (~fg_red) & vis                                              # bg & visible (Eo bg term)
-        eo, es = motion_unary(disp, comb, bg_comb)
-        disps.append(disp); combs.append(comb); Eo.append(eo); Es.append(es)
+        eo, es, edir = motion_unary(disp, comb, bg_comb)
+        disps.append(disp); combs.append(comb); Eo.append(eo); Es.append(es); Edir.append(edir)
         print(f"  seed{SEED_RE.search(Path(p).stem).group(1) if SEED_RE.search(Path(p).stem) else '?'}: "
               f"Eo={eo:.3f} Es={es:.4f} bg_mag {bg_pre[-1]:.3f}->{bg_post[-1]:.3f}")
 
-    # max_mag for the magnitude term = median foreground displacement magnitude across the pool
-    fmags = []
-    for d, c in zip(disps, combs):
-        m = d.pow(2).sum(0).sqrt()[c]
-        if m.numel(): fmags.append(m)
-    max_mag = float(torch.cat(fmags).median().item()) if fmags else 1.0
-
+    # Prior-work convention: RAW scores, fixed constants; magnitudes are image-dim normalized
+    # inside motion_binary (Motion-I2V units, max_magnitude=1.0).
     N = len(paths)
     motD = np.zeros((N, N))
     for i, j in itertools.combinations(range(N), 2):
-        motD[i, j] = motD[j, i] = motion_binary(disps[i], disps[j], combs[i] & combs[j], max_mag=max_mag)
-    appD = appearance_distance_matrix(torch.cat(appear, 0))                    # NxN (1 - CLIP cos)
-    D = hybrid_binary(motD, appD, args.w_motion, args.w_appear)               # weighted, each minmax'd
+        motD[i, j] = motD[j, i] = motion_binary(disps[i], disps[j], combs[i] & combs[j])
+    if args.appearance == "dino":
+        appD = dino_patch_distance_matrix(appear)                              # NxN patch-aligned (1-cos)
+    else:
+        appD = appearance_distance_matrix(torch.cat(appear, 0))                # NxN (1 - CLIP cos)
+    D = hybrid_binary(motD, appD, args.w_motion, args.w_appear)               # raw weighted sum
 
-    Eo = np.array(Eo); Es = np.array(Es)
-    u = args.w_o * pp._minmax(Eo) + args.w_s * (1.0 - pp._minmax(Es))          # smoother -> higher
-    keep = sorted(qip_greedy(pp._minmax(u), pp._minmax(D), args.k, args.lambda_score))
+    Eo = np.array(Eo); Es = np.array(Es); Edir = np.array(Edir)
+    u = args.w_o * np.clip(Eo / args.eo_scale, 0, None) \
+        + args.w_s * np.clip(1.0 - Es / args.es_scale, 0, 1) \
+        + args.w_dir * (1.0 - Edir)                                            # aligned motion -> higher
+    np.savez(str(out_dir / "descriptors.npz"), Eo=Eo, Es=Es, Edir=Edir,
+             motD=motD, appD=appD, seeds=np.array(seeds))
+    keep = sorted(qip_greedy(u, D, args.k, args.lambda_score))
     kept_seeds = [seeds[i] for i in keep]
-    print(f"\n[select] max_mag={max_mag:.3f}  kept idx={keep} seeds={kept_seeds}")
+    print(f"\n[select] kept idx={keep} seeds={kept_seeds}")
 
     for rank, i in enumerate(keep):
         shutil.copy(paths[i], str(out_dir / f"rank{rank}_seed{seeds[i]}.mp4"))
@@ -140,7 +160,6 @@ def main():
         "video_dir": str(vdir), "n": N, "k": args.k, "kept_seeds": kept_seeds,
         "weights": {"w_o": args.w_o, "w_s": args.w_s, "w_motion": args.w_motion,
                     "w_appear": args.w_appear, "lambda": args.lambda_score},
-        "max_mag": round(max_mag, 4),
         "per_video": [{"seed": seeds[i], "Eo": round(float(Eo[i]), 4), "Es": round(float(Es[i]), 5),
                        "u": round(float(u[i]), 4), "bg_pre": round(bg_pre[i], 4),
                        "bg_post": round(bg_post[i], 4), "kept": i in keep} for i in range(N)],

@@ -23,8 +23,8 @@ from sam2_common import best_box, detect_boxes_with_gdino  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
 import progressive_pruning as pp  # noqa: E402
 from motion_terms import (  # noqa: E402
-    appearance_distance_matrix, camera_compensate, compensated_flow_warp, hybrid_binary,
-    motion_binary, motion_unary,
+    appearance_distance_matrix, camera_compensate, compensated_flow_warp, dino_frame_features,
+    dino_patch_distance_matrix, hybrid_binary, motion_binary, motion_unary,
 )
 from diffusers.utils import load_image  # noqa: E402
 
@@ -39,15 +39,22 @@ def main():
     ap.add_argument("--prune_schedule", type=int, nargs="+", default=[48, 12, 4])
     ap.add_argument("--frame_counts", type=int, nargs="+", default=[33, 65, 97])
     ap.add_argument("--horizon", type=int, default=4)
-    ap.add_argument("--lambda_score", type=float, default=2.0)
+    ap.add_argument("--lambda_score", type=float, default=1.5)
     ap.add_argument("--w_o", type=float, default=0.5)
-    ap.add_argument("--w_s", type=float, default=0.5)
+    ap.add_argument("--w_s", type=float, default=0.25)
+    ap.add_argument("--w_dir", type=float, default=0.25)
     ap.add_argument("--w_motion", type=float, default=0.5)
     ap.add_argument("--w_appear", type=float, default=0.5)
+    # Fixed scales (prior-work convention: raw scores, no pool-relative min-max). Being
+    # pool-independent, the ruler is identical at every checkpoint AND identical to naive's —
+    # and realizable in TRUE progressive (constants known before generation).
+    ap.add_argument("--eo_scale", type=float, default=5.0)
+    ap.add_argument("--es_scale", type=float, default=2.5)
     ap.add_argument("--clip_model", default="openai/clip-vit-base-patch32")
     ap.add_argument("--clip_frames", type=int, default=8)
     ap.add_argument("--camera_model", default="homography", choices=["median", "affine", "homography"])
     ap.add_argument("--compensation", default="warp", choices=["subtract", "warp"])
+    ap.add_argument("--appearance", default="clip", choices=["clip", "dino"])
     ap.add_argument("--image_path", default="output_helios/fish_i2v_first_frame.png")
     ap.add_argument("--gdino_text", default="a fish.")
     ap.add_argument("--sam2_cfg", default="configs/sam2.1/sam2.1_hiera_t.yaml")
@@ -73,10 +80,14 @@ def main():
     predictor = build_sam2_video_predictor(args.sam2_cfg, args.sam2_ckpt, device=device, vos_optimized=True)
     sys.path[:] = saved; os.chdir(cwd)
 
-    from transformers import CLIPModel
-    m_clip = CLIPModel.from_pretrained(args.clip_model).to(device).eval()
-    CLIP_MEAN = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
-    CLIP_STD = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
+    if args.appearance == "dino":
+        from transformers import AutoModel
+        m_app = AutoModel.from_pretrained("facebook/dinov2-base").to(device).eval()
+    else:
+        from transformers import CLIPModel
+        m_clip = CLIPModel.from_pretrained(args.clip_model).to(device).eval()
+        CLIP_MEAN = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
+        CLIP_STD = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
 
     # precompute full-length masks + camera-compensated flow + appearance embedding per video
     masks_full, flow_full, appear = [], [], []
@@ -85,8 +96,11 @@ def main():
         frames = torch.from_numpy(buf).permute(0, 3, 1, 2).contiguous()
         T = frames.shape[0]
         cidx = torch.linspace(0, T - 1, min(args.clip_frames, T)).round().long().tolist()
-        a = pp.clip_embed(frames[cidx], m_clip, None, CLIP_MEAN, CLIP_STD, device).mean(0, keepdim=True)
-        appear.append(F.normalize(a, dim=-1))                                 # [1,D] full-frame appearance
+        if args.appearance == "dino":
+            appear.append(dino_frame_features(frames[cidx], m_app, device))   # [k,P,C]
+        else:
+            a = pp.clip_embed(frames[cidx], m_clip, None, CLIP_MEAN, CLIP_STD, device).mean(0, keepdim=True)
+            appear.append(F.normalize(a, dim=-1))                             # [1,D] full-frame appearance
         m = pp.sam2_track(predictor, str(p), bbox, device)                    # [T,H,W] cpu
         f = compute_flow_raft(raft, frames, device, batch=8, num_flow_updates=8,
                               compute_dtype=torch.bfloat16)                   # [2,T-1,H,W] cpu
@@ -99,7 +113,7 @@ def main():
 
     def stage(idx_list, fc, h):
         """compute disp/comb/bg/Eo/Es for videos in idx_list truncated to fc frames."""
-        disps, combs, Eo, Es = [], [], [], []
+        disps, combs, Eo, Es, Edir = [], [], [], [], []
         for i in idx_list:
             f = flow_full[i][:, :fc - 1].to(device)
             m = masks_full[i][:fc].to(device)
@@ -107,27 +121,29 @@ def main():
             disp, vis = compute_horizon_displacement(f, hh)
             fg = pp._resize_mask(pp._reduce_or(m, hh), disp.shape[-2], disp.shape[-1])
             comb = fg & vis; bg = (~fg) & vis
-            eo, es = motion_unary(disp, comb, bg)
-            disps.append(disp); combs.append(comb); Eo.append(eo); Es.append(es)
-        return disps, combs, np.array(Eo), np.array(Es)
+            eo, es, edir = motion_unary(disp, comb, bg)
+            disps.append(disp); combs.append(comb); Eo.append(eo); Es.append(es); Edir.append(edir)
+        return disps, combs, np.array(Eo), np.array(Es), np.array(Edir)
 
     alive = list(range(len(paths)))
     survivors = {"initial": [seeds[i] for i in alive]}
     for ci, (fc, K) in enumerate(zip(args.frame_counts, args.prune_schedule)):
-        disps, combs, Eo, Es = stage(alive, fc, args.horizon)
-        fmags = [d.pow(2).sum(0).sqrt()[c] for d, c in zip(disps, combs)]
-        fmags = [m for m in fmags if m.numel()]
-        max_mag = float(torch.cat(fmags).median().item()) if fmags else 1.0
+        disps, combs, Eo, Es, Edir = stage(alive, fc, args.horizon)
         n = len(alive); motD = np.zeros((n, n))
         for a, b in itertools.combinations(range(n), 2):
-            motD[a, b] = motD[b, a] = motion_binary(disps[a], disps[b], combs[a] & combs[b], max_mag=max_mag)
-        appD = appearance_distance_matrix(torch.cat([appear[i] for i in alive], 0))
+            motD[a, b] = motD[b, a] = motion_binary(disps[a], disps[b], combs[a] & combs[b])
+        if args.appearance == "dino":
+            appD = dino_patch_distance_matrix([appear[i] for i in alive])
+        else:
+            appD = appearance_distance_matrix(torch.cat([appear[i] for i in alive], 0))
         D = hybrid_binary(motD, appD, args.w_motion, args.w_appear)
-        u = args.w_o * pp._minmax(Eo) + args.w_s * (1.0 - pp._minmax(Es))
-        keep = sorted(qip_greedy(pp._minmax(u), pp._minmax(D), K, args.lambda_score))
+        u = args.w_o * np.clip(Eo / args.eo_scale, 0, None) \
+            + args.w_s * np.clip(1.0 - Es / args.es_scale, 0, 1) \
+            + args.w_dir * (1.0 - Edir)
+        keep = sorted(qip_greedy(u, D, K, args.lambda_score))
         alive = [alive[i] for i in keep]
         survivors[f"after_ckpt{ci}_f{fc}"] = [seeds[i] for i in alive]
-        print(f"  ckpt{ci} f{fc}: {n}->{len(alive)} keep seeds {[seeds[i] for i in alive]} max_mag={max_mag:.3f}")
+        print(f"  ckpt{ci} f{fc}: {n}->{len(alive)} keep seeds {[seeds[i] for i in alive]}")
 
     for rank, i in enumerate(alive):
         shutil.copy(paths[i], str(out_dir / f"rank{rank}_seed{seeds[i]}.mp4"))

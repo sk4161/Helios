@@ -234,16 +234,19 @@ def main():
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--pyramid_steps", type=int, nargs="+", default=[2, 2, 2])
     ap.add_argument("--horizon", type=int, default=4)
-    ap.add_argument("--lambda_score", type=float, default=2.0)
+    ap.add_argument("--lambda_score", type=float, default=1.5)
     ap.add_argument("--motion_select", action="store_true",
                     help="Use camera-compensated subject-motion objective (Eo+Es unary + "
                          "motion_binary) instead of CLIP unary + raw motion D.")
     ap.add_argument("--w_o", type=float, default=0.5, help="motion_select: weight on Eo (object motion)")
-    ap.add_argument("--w_s", type=float, default=0.5, help="motion_select: weight on Es (smoothness)")
+    ap.add_argument("--w_s", type=float, default=0.25, help="motion_select: weight on Es magnitude term")
+    ap.add_argument("--w_dir", type=float, default=0.25, help="motion_select: weight on Es direction term")
     ap.add_argument("--w_motion", type=float, default=0.5, help="motion_select: binary weight on subject motion")
     ap.add_argument("--w_appear", type=float, default=0.5, help="motion_select: binary weight on appearance (CLIP)")
     ap.add_argument("--camera_model", default="homography", choices=["median", "affine", "homography"],
                     help="motion_select: camera-compensation model (subtract path)")
+    ap.add_argument("--eo_scale", type=float, default=5.0)
+    ap.add_argument("--es_scale", type=float, default=2.5)
     ap.add_argument("--clip_model", default="openai/clip-vit-base-patch32")
     ap.add_argument("--clip_frames", type=int, default=8)
     ap.add_argument("--sam2_cfg", default="configs/sam2.1/sam2.1_hiera_t.yaml")
@@ -430,14 +433,12 @@ def main():
         N = len(alive)
         D = np.zeros((N, N), dtype=np.float64)
         if args.motion_select:
-            fmags = [d.pow(2).sum(0).sqrt()[c] for d, c in zip(motion, combined)]
-            fmags = [m for m in fmags if m.numel()]
-            max_mag = float(torch.cat(fmags).median().item()) if fmags else 1.0
+            # Raw scores + fixed scale constants (prior-work convention; pool-independent ruler)
             motD = np.zeros((N, N), dtype=np.float64)
             for i in range(N):
                 for j in range(i + 1, N):
                     motD[i, j] = motD[j, i] = motion_binary(motion[i], motion[j],
-                                                            combined[i] & combined[j], max_mag=max_mag)
+                                                            combined[i] & combined[j])
             # appearance term (CLIP, incremental cache) so the binary D also spreads look-alikes
             for s in alive:
                 cur = frames_u8[s].shape[0]
@@ -450,7 +451,10 @@ def main():
             D = hybrid_binary(motD, appearance_distance_matrix(A), args.w_motion, args.w_appear)
             eos = [motion_unary(motion[i], combined[i], bgmask[i]) for i in range(N)]
             Eo = np.array([e[0] for e in eos]); Es = np.array([e[1] for e in eos])
-            u = args.w_o * _minmax(Eo) + args.w_s * (1.0 - _minmax(Es))
+            Edir = np.array([e[2] for e in eos])
+            u = args.w_o * np.clip(Eo / args.eo_scale, 0, None) \
+                + args.w_s * np.clip(1.0 - Es / args.es_scale, 0, 1) \
+                + args.w_dir * (1.0 - Edir)
         else:
             for i in range(N):
                 for j in range(i + 1, N):
@@ -464,7 +468,10 @@ def main():
                     clip_emb[s] = new if clip_emb[s] is None else torch.cat([clip_emb[s], new], dim=0)
                     clip_count[s] = cur
             u = np.array([float((clip_emb[s] @ text_emb.T).mean().item()) for s in alive], dtype=np.float32)
-        keep_local = qip_greedy(_minmax(u), _minmax(D), K[ci], args.lambda_score)
+        if args.motion_select:   # raw scores, fixed scales (prior-work convention)
+            keep_local = qip_greedy(u, D, K[ci], args.lambda_score)
+        else:                    # legacy CLIP path keeps its original pool-relative min-max
+            keep_local = qip_greedy(_minmax(u), _minmax(D), K[ci], args.lambda_score)
         kept = [alive[i] for i in sorted(keep_local)]
         # release state for pruned seeds (free SAM2 memory bank + cached frames/embeddings)
         for s in set(alive) - set(kept):

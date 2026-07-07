@@ -28,19 +28,59 @@ def _minmax_offdiag(M: np.ndarray) -> np.ndarray:
     return (M - lo) / (hi - lo) if hi > lo else np.zeros_like(M)
 
 
-def hybrid_binary(motD: np.ndarray, appD: np.ndarray, w_m: float = 0.5, w_a: float = 0.5) -> np.ndarray:
+def hybrid_binary(motD: np.ndarray, appD: np.ndarray, w_m: float = 0.5, w_a: float = 0.5,
+                  pool_minmax: bool = False) -> np.ndarray:
     """Combine subject-motion diversity and appearance diversity into one binary D.
 
-    Each component is min-max normalized over its off-diagonal pairs, then weighted-summed, so a
-    pair that is appearance-near-duplicate (low appD) is penalized even if its motion differs.
+    Default (prior-work convention): RAW weighted sum, exactly like group-inference passes raw
+    binary scores to its QIP solver. Both components are naturally ~[0,1] (motD is dominated by
+    the (1-cos)/2 angle term; appD is an embedding cosine distance), so fixed weights suffice and
+    the scores do not depend on which candidates happen to be in the pool.
+    pool_minmax=True restores the earlier pool-relative min-max (kept for comparison only).
     """
-    return w_m * _minmax_offdiag(motD) + w_a * _minmax_offdiag(appD)
+    if pool_minmax:
+        return w_m * _minmax_offdiag(motD) + w_a * _minmax_offdiag(appD)
+    return w_m * motD + w_a * appD
 
 
 def appearance_distance_matrix(embs: torch.Tensor) -> np.ndarray:
     """embs [N, D] (L2-normalized) -> NxN appearance distance (1 - cosine)."""
     C = (embs @ embs.T).clamp(-1, 1).cpu().numpy()
     return 1.0 - C
+
+
+@torch.inference_mode()
+def dino_frame_features(frames_u8: torch.Tensor, dino_model, device: str,
+                        size: int = 256, batch: int = 16) -> torch.Tensor:
+    """uint8 [k,3,H,W] -> L2-normed DINOv2 PATCH features [k, P, C].
+
+    Mirrors group-inference scores.py:binary_dino_pairwise_t preprocessing:
+    resize 256x256, ImageNet norm, last_hidden_state[:, 1:, :] (patch tokens, CLS dropped).
+    """
+    mean = torch.tensor([0.485, 0.456, 0.406], device=device).view(1, 3, 1, 1)
+    std = torch.tensor([0.229, 0.224, 0.225], device=device).view(1, 3, 1, 1)
+    outs = []
+    for s in range(0, frames_u8.shape[0], batch):
+        x = frames_u8[s:s + batch].float().to(device) / 255.0
+        x = F.interpolate(x, size=(size, size), mode="bilinear", align_corners=False)
+        x = (x - mean) / std
+        f = dino_model(pixel_values=x).last_hidden_state[:, 1:, :]     # [b, P, C]
+        outs.append(F.normalize(f, dim=-1).cpu())
+    return torch.cat(outs, 0)
+
+
+def dino_patch_distance_matrix(feats: list) -> np.ndarray:
+    """feats: list of [k, P, C] L2-normed patch features (frames index-aligned across videos).
+    D[i,j] = mean over aligned frames & patch positions of (1 - cos) — the video-lifted
+    version of group-inference's binary_dino_pairwise_t."""
+    import itertools
+    N = len(feats)
+    D = np.zeros((N, N))
+    for i, j in itertools.combinations(range(N), 2):
+        k = min(feats[i].shape[0], feats[j].shape[0])
+        cos = (feats[i][:k] * feats[j][:k]).sum(-1)                    # [k, P]
+        D[i, j] = D[j, i] = float((1.0 - cos).mean())
+    return D
 
 
 def _fg_for_flow_frame(fg_mask: torch.Tensor, t: int, n_flow: int) -> torch.Tensor:
@@ -226,10 +266,19 @@ def motion_binary(disp_i: torch.Tensor, disp_j: torch.Tensor, mask_fg: torch.Ten
                   eps: float = 1e-8) -> float:
     """Raw MotionModes combined_diff (pairwise_difference_loss_mag_dir, de-guidance'd).
 
-    disp_*: [2, T, H, W] (camera-compensated horizon displacement). mask_fg: [T,H,W] bool, True=fg.
+    disp_*: [2, T, H, W] pixel-unit camera-compensated horizon displacement.
+    mask_fg: [T,H,W] bool, True=fg.
+
+    Unit convention follows Motion-I2V/MotionModes: displacements are normalized by the image
+    dimensions (u/W, v/H) so magnitudes live in image-fraction units and their constants apply
+    verbatim (max_mag=1.0 == their max_magnitude, zero-flow eps on encoded units).
     Returns alpha*(|mag_i-mag_j|/max_mag) + beta*((1-cos)/2), averaged over foreground, with
     zero-flow handling (both-zero -> 0, one-zero -> 1). NO softplus / reciprocal.
     """
+    H, W = disp_i.shape[-2:]
+    dim = torch.tensor([W, H], dtype=disp_i.dtype, device=disp_i.device).view(2, 1, 1, 1)
+    disp_i = disp_i / dim                                # Motion-I2V unit: fraction of image dim
+    disp_j = disp_j / dim
     mag_i = torch.sqrt(disp_i.pow(2).sum(0) + eps)       # [T,H,W]
     mag_j = torch.sqrt(disp_j.pow(2).sum(0) + eps)
     norm_mag_diff = (mag_i - mag_j).abs() / (max_mag + eps)
@@ -252,30 +301,40 @@ def motion_binary(disp_i: torch.Tensor, disp_j: torch.Tensor, mask_fg: torch.Ten
 
 @torch.inference_mode()
 def motion_unary(disp: torch.Tensor, mask_fg: torch.Tensor, mask_bg: torch.Tensor = None,
-                 smooth_thresh: float = 0.0, eps: float = 1e-8) -> tuple[float, float]:
+                 smooth_thresh: float = 0.0, eps: float = 1e-8) -> tuple[float, float, float]:
     """Raw per-video motion quality from camera-compensated horizon displacement.
 
     disp: [2, T, H, W]. mask_fg / mask_bg: [T,H,W] bool (True=that region).
-      Eo = mean(|disp| over fg) - mean(|disp| over bg)   (object motion RELATIVE to background;
-           subtracting bg removes the residual camera motion that median compensation leaves,
-           = MotionModes generate_motion_loss fg_mag - bg_mag. larger = better.)
-      Es = mean(relu(Δ|disp|^2 - thresh)) over consecutive frames, foreground (smaller=smoother)
+      Eo     = mean(|disp| over fg) - mean(|disp| over bg)   (object motion RELATIVE to
+               background; removes residual camera motion, = MotionModes fg_mag - bg_mag)
+      Es_mag = mean(relu(Δ|disp|^2 - thresh)) over consecutive frames, fg (smaller=smoother)
+      Es_dir = mean(1 / (1 + <d_t, d_{t+1}>^2)) over consecutive fg pixels with non-tiny
+               magnitude — the direction-consistency term of MotionModes
+               magnitude_smoothness_loss (their raw dot product, guidance scales stripped).
+               In (0,1]; smaller = stronger & temporally aligned motion.
     If mask_bg is None, falls back to ~mask_fg (whole non-foreground region).
     """
     fg = mask_fg.to(disp.device).bool()
     bg = (~fg) if mask_bg is None else mask_bg.to(disp.device).bool()
     mag = torch.sqrt(disp.pow(2).sum(0) + eps)            # [T,H,W]
     if int(fg.sum()) == 0:
-        return float("nan"), float("nan")
+        return float("nan"), float("nan"), float("nan")
     fg_mag = mag[fg].mean()
     bg_mag = mag[bg].mean() if int(bg.sum()) > 0 else torch.zeros((), device=mag.device)
     Eo = float((fg_mag - bg_mag).item())                  # camera-relative object motion
 
     if mag.shape[0] < 2:
-        return Eo, 0.0
-    dmag = mag[1:] - mag[:-1]                             # [T-1,H,W]
+        return Eo, 0.0, 0.0
     fg_pair = fg[1:] & fg[:-1]
     if int(fg_pair.sum()) == 0:
-        return Eo, 0.0
-    es = torch.relu(dmag[fg_pair].pow(2) - smooth_thresh).mean()
-    return Eo, float(es.item())
+        return Eo, 0.0, 0.0
+    dmag = mag[1:] - mag[:-1]                             # [T-1,H,W]
+    es_mag = torch.relu(dmag[fg_pair].pow(2) - smooth_thresh).mean()
+    # direction consistency: raw dot of consecutive displacement vectors (MotionModes keeps the
+    # unnormalized dot), only where both frames have non-negligible magnitude
+    dot = (disp[:, 1:] * disp[:, :-1]).sum(0)             # [T-1,H,W]
+    valid = fg_pair & (mag[1:] > 1e-4) & (mag[:-1] > 1e-4)
+    if int(valid.sum()) == 0:
+        return Eo, float(es_mag.item()), 0.0
+    es_dir = (1.0 / (1.0 + dot[valid].pow(2))).mean()
+    return Eo, float(es_mag.item()), float(es_dir.item())
