@@ -49,8 +49,10 @@ def main():
     TEMPORAL = [("final@17", "axes_final", 17), ("final@33", "axes_final", 33),
                 ("final@49", "axes_final", 49), ("final@65", "axes_final", 65),
                 ("final@81", "axes_final", 81), ("final@97", "axes_final", 97)]
-    STAGE = [("s0@33", "axes_s0", 33), ("s1@33", "axes_s1", 33), ("final@33", "axes_final", 33),
-             ("s0@97", "axes_s0", 97), ("s1@97", "axes_s1", 97), ("final@97", "axes_final", 97)]
+    STAGE = [("s0@33", "axes_s0", 33), ("s1@33", "axes_s1", 33), ("x0@33", "axes_x0", 33),
+             ("final@33", "axes_final", 33),
+             ("s0@97", "axes_s0", 97), ("s1@97", "axes_s1", 97), ("x0@97", "axes_x0", 97),
+             ("final@97", "axes_final", 97)]
 
     res = {}
     for label, f, p in {**{t[0]: t for t in TEMPORAL}, **{s[0]: s for s in STAGE}}.values():
@@ -87,7 +89,7 @@ def main():
     axes[0].set_xlabel("frames seen (final-res video prefix)"); axes[0].set_ylim(0, 1.05)
     axes[0].set_title("Temporal axis"); axes[0].legend(); axes[0].grid(alpha=0.3)
 
-    order = ["s0@33", "s1@33", "final@33", "s0@97", "s1@97", "final@97"]
+    order = ["s0@33", "s1@33", "x0@33", "final@33", "s0@97", "s1@97", "x0@97", "final@97"]
     ticks = [o for o in order if o in res]
     xpos = np.arange(len(ticks))
     for key, marker in [("r_unary", "o"), ("r_binary", "s"), ("overlap4", "^")]:

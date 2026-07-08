@@ -126,7 +126,7 @@ def main():
                     f8 = frames_to_uint8(vnp)
                     per_stage.setdefault(si, []).append(f8 if c_idx == 0 else f8[1:])
             for si, parts in per_stage.items():
-                pdir = out_dir / "previews" / f"stage{si}"
+                pdir = out_dir / "previews" / (f"stage{si}" if isinstance(si, int) else str(si))
                 pdir.mkdir(parents=True, exist_ok=True)
                 write_mp4(torch.cat(parts, 0), str(pdir / f"seed{s}.mp4"))
         per_seed.append({"seed": s, "gen_s": round(dt, 2), "frames": int(frames.shape[0])})

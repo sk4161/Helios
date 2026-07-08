@@ -36,6 +36,17 @@ def vendi_rbf(D, sigma):
     K = np.exp(-(D ** 2) / (2 * sigma ** 2)); np.fill_diagonal(K, 1.0); return _vendi_from_K(K)
 
 
+def four_subsets(n, cap=100_000, seed=0):
+    """All 4-subsets when feasible, else a seeded 100k sample (large pools)."""
+    import math
+    if math.comb(n, 4) <= cap:
+        yield from itertools.combinations(range(n), 4)
+    else:
+        rng = np.random.default_rng(seed)
+        for _ in range(cap):
+            yield tuple(rng.choice(n, 4, replace=False))
+
+
 def crop_subject(frame, mask, pad=0.12, black_bg=True, min_px=64):
     """frame [H,W,3] uint8, mask [H,W] bool -> PIL subject crop (bg zeroed, bbox-cropped)."""
     if mask.sum() < min_px:
@@ -123,8 +134,9 @@ def main():
                "lpips_div": round(float(np.mean(off(Dl))), 4),
                "vendi_ds": round(vendi_rbf(Dd, sds), 3), "vendi_lp": round(vendi_rbf(Dl, slp), 3)}
         if n > 4:
-            rec["vendi_ds@4"] = round(float(np.mean([vendi_rbf(Dd[np.ix_(c, c)], sds) for c in itertools.combinations(range(n), 4)])), 3)
-            rec["vendi_lp@4"] = round(float(np.mean([vendi_rbf(Dl[np.ix_(c, c)], slp) for c in itertools.combinations(range(n), 4)])), 3)
+            subs = list(four_subsets(n))
+            rec["vendi_ds@4"] = round(float(np.mean([vendi_rbf(Dd[np.ix_(c, c)], sds) for c in subs])), 3)
+            rec["vendi_lp@4"] = round(float(np.mean([vendi_rbf(Dl[np.ix_(c, c)], slp) for c in subs])), 3)
         results[name] = rec
         print(f"{name:<18} dreamsim={rec['dreamsim_div']:<8} lpips={rec['lpips_div']:<8} "
               f"vendi_ds={rec.get('vendi_ds@4', rec['vendi_ds'])}  vendi_lp={rec.get('vendi_lp@4', rec['vendi_lp'])}")

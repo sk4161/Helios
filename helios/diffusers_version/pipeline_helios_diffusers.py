@@ -772,6 +772,21 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                     else:
                         noise_pred = noise_uncond + guidance_scale * (noise_pred - noise_uncond)
 
+                # pure-timestep-axis probe: x0 prediction after the FIRST denoising step of
+                # the final full-resolution stage (same trajectory, group-inference style)
+                if (stage_preview_sink is not None and i_s == pyramid_num_stages - 1
+                        and idx == 0 and len(timesteps) > 1
+                        and self.scheduler.config.scheduler_type == "dmd"):
+                    _x0 = self.scheduler.convert_flow_pred_to_x0(
+                        flow_pred=noise_pred.float(),
+                        xt=latents.float(),
+                        timestep=torch.full((noise_pred.shape[0],), t,
+                                            dtype=torch.long, device=noise_pred.device),
+                        sigmas=self.scheduler.sigmas,
+                        timesteps=self.scheduler.timesteps,
+                    )
+                    stage_preview_sink.append(("x0mid", _x0.to(latents.dtype)))
+
                 latents = self.scheduler.step(
                     noise_pred,
                     t,

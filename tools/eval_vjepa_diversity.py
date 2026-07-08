@@ -25,6 +25,17 @@ def vendi_rbf(D, sigma):
     return float(np.exp(-(ev * np.log(ev)).sum()))
 
 
+def four_subsets(n, cap=100_000, seed=0):
+    """All 4-subsets when feasible, else a seeded 100k sample (large pools)."""
+    import math
+    if math.comb(n, 4) <= cap:
+        yield from itertools.combinations(range(n), 4)
+    else:
+        rng = np.random.default_rng(seed)
+        for _ in range(cap):
+            yield tuple(rng.choice(n, 4, replace=False))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--set", action="append", default=[], metavar="NAME=GLOB")
@@ -76,7 +87,7 @@ def main():
                "vjepa_vendi": round(vendi_rbf(D, sig), 3)}
         if n > 4:
             rec["vjepa_vendi@4"] = round(float(np.mean(
-                [vendi_rbf(D[np.ix_(c, c)], sig) for c in itertools.combinations(range(n), 4)])), 3)
+                [vendi_rbf(D[np.ix_(c, c)], sig) for c in four_subsets(n)])), 3)
         results[name] = rec
         print(f"{name:<18} vjepa_div={rec['vjepa_div']:<8} vjepa_vendi={rec.get('vjepa_vendi@4', rec['vjepa_vendi'])}")
 

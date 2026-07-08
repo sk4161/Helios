@@ -63,6 +63,8 @@ def main():
     from transformers import AutoModel
     m_dino = AutoModel.from_pretrained("facebook/dinov2-base").to(device).eval()
 
+    import time as _time
+    _t_pv = _time.perf_counter()
     per_h = {h: {"disp": [], "comb": [], "Eo": []} for h in args.horizons}
     appear = []
     for p in paths:
@@ -86,6 +88,8 @@ def main():
         print(f"  seed{seeds[len(per_h[args.horizons[0]]['Eo'])-1]}: "
               + " ".join(f"Eo{h}={per_h[h]['Eo'][-1]:.5f}" for h in args.horizons))
 
+    per_video_s = _time.perf_counter() - _t_pv
+    _t_pw = _time.perf_counter()
     out = {"seeds": np.array(seeds), "appD": dino_patch_distance_matrix(appear)}
     N = len(paths)
     for h in args.horizons:
@@ -94,7 +98,16 @@ def main():
         for i, j in itertools.combinations(range(N), 2):
             D[i, j] = D[j, i] = motion_binary(ds[i], ds[j], cs[i] & cs[j])
         out[f"Eo{h}"] = np.array(per_h[h]["Eo"]); out[f"D{h}"] = D
+    pairwise_s = _time.perf_counter() - _t_pw
     np.savez(args.out, **out)
+    import json
+    Path(str(args.out) + ".timing.json").write_text(json.dumps({
+        "n_videos": N, "per_video_total_s": round(per_video_s, 2),
+        "per_video_mean_s": round(per_video_s / max(N, 1), 3),
+        "pairwise_total_s": round(pairwise_s, 2), "n_pairs": N * (N - 1) // 2,
+    }, indent=2))
+    print(f"[timing] per-video {per_video_s:.1f}s ({per_video_s/max(N,1):.2f}s/video), "
+          f"pairwise {pairwise_s:.1f}s for {N*(N-1)//2} pairs")
     print(f"[done] wrote {args.out}")
 
 
