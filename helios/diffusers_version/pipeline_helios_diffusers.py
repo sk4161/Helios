@@ -650,40 +650,61 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
         callback_on_step_end_tensor_inputs: list[str] = ["latents"],
         progress_bar=None,
         stage_preview_sink: list | None = None,
+        # pause the FINAL stage after its first denoising step (returns the x0 prediction;
+        # pause_sink receives the state needed to finish the stage later via resume_payload)
+        pause_final_stage: bool = False,
+        pause_sink: dict | None = None,
+        resume_payload: dict | None = None,
     ):
-        batch_size, num_channel, num_frames, height, width = latents.shape
-        latents = latents.permute(0, 2, 1, 3, 4).reshape(batch_size * num_frames, num_channel, height, width)
-        for _ in range(pyramid_num_stages - 1):
-            height //= 2
-            width //= 2
-            latents = (
-                F.interpolate(
-                    latents,
-                    size=(height, width),
-                    mode="bilinear",
+        if resume_payload is not None:
+            # finish a paused final stage: skip earlier stages entirely; consume NO generator
+            # draws (the paused pass already made them), so pause+resume == one normal pass
+            latents = resume_payload["latents_xt"]
+            batch_size = latents.shape[0]
+            start_point_list = None
+            if self.config.is_distilled:
+                start_point_list = [None] * (pyramid_num_stages - 1) + [resume_payload["start_noise"]]
+        else:
+            batch_size, num_channel, num_frames, height, width = latents.shape
+            latents = latents.permute(0, 2, 1, 3, 4).reshape(batch_size * num_frames, num_channel, height, width)
+            for _ in range(pyramid_num_stages - 1):
+                height //= 2
+                width //= 2
+                latents = (
+                    F.interpolate(
+                        latents,
+                        size=(height, width),
+                        mode="bilinear",
+                    )
+                    * 2
                 )
-                * 2
-            )
-        latents = latents.reshape(batch_size, num_frames, num_channel, height, width).permute(0, 2, 1, 3, 4)
+            latents = latents.reshape(batch_size, num_frames, num_channel, height, width).permute(0, 2, 1, 3, 4)
 
-        batch_size = latents.shape[0]
-        start_point_list = None
-        if self.config.is_distilled:
-            start_point_list = [latents]
+            batch_size = latents.shape[0]
+            start_point_list = None
+            if self.config.is_distilled:
+                start_point_list = [latents]
 
         i = 0
         for i_s in range(pyramid_num_stages):
+            if resume_payload is not None and i_s < pyramid_num_stages - 1:
+                continue
             patch_size = self.transformer.config.patch_size
-            image_seq_len = (latents.shape[-1] * latents.shape[-2] * latents.shape[-3]) // (
-                patch_size[0] * patch_size[1] * patch_size[2]
-            )
-            mu = calculate_shift(
-                image_seq_len,
-                self.scheduler.config.get("base_image_seq_len", 256),
-                self.scheduler.config.get("max_image_seq_len", 4096),
-                self.scheduler.config.get("base_shift", 0.5),
-                self.scheduler.config.get("max_shift", 1.15),
-            )
+            if resume_payload is not None:
+                # the paused pass computed mu from the PRE-upsample latents; recomputing it
+                # from the full-res payload latents would shift the sigma schedule
+                mu = resume_payload["mu"]
+            else:
+                image_seq_len = (latents.shape[-1] * latents.shape[-2] * latents.shape[-3]) // (
+                    patch_size[0] * patch_size[1] * patch_size[2]
+                )
+                mu = calculate_shift(
+                    image_seq_len,
+                    self.scheduler.config.get("base_image_seq_len", 256),
+                    self.scheduler.config.get("max_image_seq_len", 4096),
+                    self.scheduler.config.get("base_shift", 0.5),
+                    self.scheduler.config.get("max_shift", 1.15),
+                )
             self.scheduler.set_timesteps(
                 pyramid_num_inference_steps_list[i_s],
                 i_s,
@@ -693,7 +714,7 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
             )
             timesteps = self.scheduler.timesteps
 
-            if i_s > 0:
+            if i_s > 0 and resume_payload is None:
                 height *= 2
                 width *= 2
                 num_frames = latents.shape[2]
@@ -719,6 +740,8 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                     start_point_list.append(latents)
 
             for idx, t in enumerate(timesteps):
+                if resume_payload is not None and idx < resume_payload["next_idx"]:
+                    continue
                 timestep = t.expand(latents.shape[0]).to(torch.int64)
 
                 with self.transformer.cache_context("cond"):
@@ -771,6 +794,40 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                             )
                     else:
                         noise_pred = noise_uncond + guidance_scale * (noise_pred - noise_uncond)
+
+                # pause the final stage after its first step: hand back the x0 prediction for
+                # scoring and stash what the remaining step(s) need; the normal scheduler.step
+                # below is still executed so the resumed pass continues from x_{t1} exactly
+                if (pause_final_stage and pause_sink is not None
+                        and i_s == pyramid_num_stages - 1 and idx == 0 and len(timesteps) > 1
+                        and self.scheduler.config.scheduler_type == "dmd"):
+                    _x0 = self.scheduler.convert_flow_pred_to_x0(
+                        flow_pred=noise_pred.float(),
+                        xt=latents.float(),
+                        timestep=torch.full((noise_pred.shape[0],), t,
+                                            dtype=torch.long, device=noise_pred.device),
+                        sigmas=self.scheduler.sigmas,
+                        timesteps=self.scheduler.timesteps,
+                    ).to(latents.dtype)
+                    latents_xt = self.scheduler.step(
+                        noise_pred,
+                        t,
+                        latents,
+                        generator=generator,
+                        return_dict=False,
+                        cur_sampling_step=idx,
+                        dmd_noisy_tensor=start_point_list[i_s] if start_point_list is not None else None,
+                        dmd_sigmas=self.scheduler.sigmas,
+                        dmd_timesteps=self.scheduler.timesteps,
+                        all_timesteps=timesteps,
+                    )[0]
+                    pause_sink["latents_xt"] = latents_xt
+                    pause_sink["start_noise"] = start_point_list[i_s]
+                    pause_sink["next_idx"] = idx + 1
+                    # mu was computed from the PRE-upsample latents shape; the resumed pass
+                    # cannot recompute it from the (now full-res) payload latents
+                    pause_sink["mu"] = mu
+                    return _x0
 
                 # pure-timestep-axis probe: x0 prediction after the FIRST denoising step of
                 # the final full-resolution stage (same trajectory, group-inference style)
@@ -907,6 +964,11 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
         num_chunks: int | None = None,
         return_state: bool = False,
         return_stage_previews: bool = False,
+        # pause this call's LAST chunk one denoising step before the final stage finishes and
+        # return its x0 prediction as the chunk video (for scoring); the returned state then
+        # contains `pause_payload` — resume with it to run just the remaining step. Requires
+        # return_state=True. Pruned candidates simply never resume.
+        pause_final_stage: bool = False,
     ):
         r"""
         The call function to the pipeline for generation.
@@ -1287,17 +1349,26 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                     :, :, -num_history_latent_frames:
                 ].split(history_sizes, dim=2)
 
-            latents = self.prepare_latents(
-                batch_size,
-                num_channels_latents,
-                height,
-                width,
-                window_num_frames,
-                dtype=torch.float32,
-                device=device,
-                generator=generator,
-                latents=None,
+            _resuming_pause = (
+                resume_state is not None and resume_state.get("pause_payload") is not None
+                and k == start_chunk
             )
+            if _resuming_pause:
+                # the paused pass already drew this chunk's init noise (and the per-stage block
+                # noise) — draw nothing here so generator state matches one normal pass
+                latents = None
+            else:
+                latents = self.prepare_latents(
+                    batch_size,
+                    num_channels_latents,
+                    height,
+                    width,
+                    window_num_frames,
+                    dtype=torch.float32,
+                    device=device,
+                    generator=generator,
+                    latents=None,
+                )
 
             if not is_enable_stage2:
                 self.scheduler.set_timesteps(num_inference_steps, device=device, sigmas=sigmas, mu=mu)
@@ -1312,9 +1383,13 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                 )
 
             _chunk_preview_sink = [] if return_stage_previews else None
+            _pause_sink = {} if (pause_final_stage and k == end_chunk - 1) else None
             with self.progress_bar(total=num_inference_steps) as progress_bar:
                 if is_enable_stage2:
                     latents = self.stage2_sample(
+                        pause_final_stage=pause_final_stage and k == end_chunk - 1,
+                        pause_sink=_pause_sink,
+                        resume_payload=resume_state.get("pause_payload") if _resuming_pause else None,
                         latents=latents,
                         pyramid_num_stages=pyramid_num_stages,
                         pyramid_num_inference_steps_list=pyramid_num_inference_steps_list,
@@ -1369,6 +1444,34 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                         callback_on_step_end_tensor_inputs=callback_on_step_end_tensor_inputs,
                         progress_bar=progress_bar,
                     )
+
+                if _pause_sink:
+                    # paused: emit the provisional (x0-prediction) chunk for scoring and commit
+                    # NOTHING — the resume call re-enters this same chunk and finishes it
+                    _pl = latents.to(vae_dtype) / latents_std + latents_mean
+                    _pv = self.vae.decode(_pl, return_dict=False)[0]
+                    paused_video = _pv if history_video is None else torch.cat([history_video, _pv], dim=2)
+                    if output_type != "latent":
+                        _gf = paused_video.size(2)
+                        _gf = (_gf - 1) // self.vae_scale_factor_temporal * self.vae_scale_factor_temporal + 1
+                        video = self.video_processor.postprocess_video(
+                            paused_video[:, :, :_gf], output_type=output_type)
+                    else:
+                        video = latents
+                    self._current_timestep = None
+                    self.maybe_free_model_hooks()
+                    state_out = {
+                        "history_latents": history_latents,
+                        "image_latents": image_latents,
+                        "total_generated_latent_frames": total_generated_latent_frames,
+                        "history_video": history_video,
+                        "next_chunk": k,
+                        "num_latent_chunk": num_latent_chunk,
+                        "pause_payload": _pause_sink,
+                    }
+                    if not return_dict:
+                        return (video, state_out)
+                    return (HeliosPipelineOutput(frames=video), state_out)
 
                 if keep_first_frame and (
                     (is_first_chunk and image_latents is None) or (is_skip_first_chunk and is_second_chunk)

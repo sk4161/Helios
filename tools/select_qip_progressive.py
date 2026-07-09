@@ -46,6 +46,8 @@ def main():
     ap.add_argument("--gdino_text", default="a fish.")
     ap.add_argument("--sam2_cfg", default="configs/sam2.1/sam2.1_hiera_t.yaml")
     ap.add_argument("--sam2_ckpt", default=str(_ROOT / "sam2/checkpoints/sam2.1_hiera_tiny.pt"))
+    ap.add_argument("--max_seeds", type=int, default=None,
+                    help="restrict the pool to seeds < max_seeds (for extended pools)")
     args = ap.parse_args()
     device = "cuda"
     torch.backends.cuda.matmul.allow_tf32 = True
@@ -54,6 +56,9 @@ def main():
     vdir = Path(args.video_dir if os.path.isabs(args.video_dir) else _ROOT / args.video_dir)
     paths = sorted(glob.glob(str(vdir / "seed*.mp4")))
     seeds = [int(SEED_RE.search(Path(p).stem).group(1)) for p in paths]
+    if args.max_seeds is not None:
+        keep = [i for i, s in enumerate(seeds) if s < args.max_seeds]
+        paths = [paths[i] for i in keep]; seeds = [seeds[i] for i in keep]
     print(f"[pool] {len(paths)} videos")
 
     raft = raft_large(weights=Raft_Large_Weights.C_T_SKHT_V2, progress=False).to(device).eval()
