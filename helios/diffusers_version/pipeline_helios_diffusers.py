@@ -1079,6 +1079,7 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
         self._attention_kwargs = attention_kwargs
         self._current_timestep = None
         self._interrupt = False
+        self.last_denoise_s = 0.0  # pure denoising-loop seconds this call (excludes VAE/decode/setup)
         self.last_stage_previews = [] if return_stage_previews else None
 
         device = self._execution_device
@@ -1385,6 +1386,10 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
             _chunk_preview_sink = [] if return_stage_previews else None
             _pause_sink = {} if (pause_final_stage and k == end_chunk - 1) else None
             with self.progress_bar(total=num_inference_steps) as progress_bar:
+                import time as _time
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                _t_dn = _time.perf_counter()
                 if is_enable_stage2:
                     latents = self.stage2_sample(
                         pause_final_stage=pause_final_stage and k == end_chunk - 1,
@@ -1444,6 +1449,10 @@ class HeliosPipeline(DiffusionPipeline, HeliosLoraLoaderMixin):
                         callback_on_step_end_tensor_inputs=callback_on_step_end_tensor_inputs,
                         progress_bar=progress_bar,
                     )
+
+                if torch.cuda.is_available():
+                    torch.cuda.synchronize()
+                self.last_denoise_s += _time.perf_counter() - _t_dn
 
                 if _pause_sink:
                     # paused: emit the provisional (x0-prediction) chunk for scoring and commit

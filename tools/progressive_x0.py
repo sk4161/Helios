@@ -81,7 +81,12 @@ def main():
     try:
         transformer.set_attention_backend("_flash_3_hub")
     except Exception:
-        transformer.set_attention_backend("flash_hub")
+        try:
+            transformer.set_attention_backend("flash_hub")
+        except Exception as e:
+            # both hub kernels need HF Hub access (version resolution) — fall back to the
+            # default (local SDPA/flash) backend so the run never depends on the network
+            print(f"[attn] hub kernels unavailable ({type(e).__name__}); using default backend")
     vae = AutoencoderKLWan.from_pretrained(args.model, subfolder="vae", torch_dtype=torch.float32)
     scheduler = HeliosScheduler.from_pretrained(args.model, subfolder="scheduler")
     pipe = HeliosPipeline.from_pretrained(args.model, transformer=transformer, vae=vae,
@@ -150,22 +155,26 @@ def main():
         return [cands[i] for i in keep], how
 
     for ci, K in enumerate(args.prune_schedule):
-        pp.sync(); t0 = time.perf_counter()
+        pp.sync(); t0 = time.perf_counter(); dn = 0.0
         for s in alive:
             v, st = gen_chunk(s, pause=args.x0_score)
+            dn += pipe.last_denoise_s
             states[s] = st; videos[s] = pp.frames_to_uint8(v)
         pp.sync(); timers[f"gen_ckpt{ci}"] = round(time.perf_counter() - t0, 2)
+        timers[f"denoise_ckpt{ci}"] = round(dn, 2)
 
         t0 = time.perf_counter()
         alive, how = score(alive, K)
         pp.sync(); timers[f"score_ckpt{ci}"] = round(time.perf_counter() - t0, 2)
 
         if args.x0_score:                    # survivors finish the paused step; pruned never do
-            t0 = time.perf_counter()
+            t0 = time.perf_counter(); dn = 0.0
             for s in alive:
                 v, st = gen_chunk(s, pause=False)
+                dn += pipe.last_denoise_s
                 states[s] = st; videos[s] = pp.frames_to_uint8(v)
             pp.sync(); timers[f"finish_ckpt{ci}"] = round(time.perf_counter() - t0, 2)
+            timers[f"denoise_finish_ckpt{ci}"] = round(dn, 2)
 
         for s in list(states):
             if s not in alive:

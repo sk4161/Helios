@@ -129,7 +129,8 @@ def main():
                 pdir = out_dir / "previews" / (f"stage{si}" if isinstance(si, int) else str(si))
                 pdir.mkdir(parents=True, exist_ok=True)
                 write_mp4(torch.cat(parts, 0), str(pdir / f"seed{s}.mp4"))
-        per_seed.append({"seed": s, "gen_s": round(dt, 2), "frames": int(frames.shape[0])})
+        per_seed.append({"seed": s, "gen_s": round(dt, 2), "frames": int(frames.shape[0]),
+                         "denoise_s": round(getattr(pipe, "last_denoise_s", 0.0), 2)})
         print(f"[gen] seed{s}: {dt:.2f}s  ({frames.shape[0]} frames)")
     torch.cuda.synchronize(); total = time.perf_counter() - t_all
 
