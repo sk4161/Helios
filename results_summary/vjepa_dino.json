@@ -1,0 +1,44 @@
+{
+  "_rbf_sigma_vjepa": 0.0226,
+  "random": {
+    "n": 16,
+    "vjepa_div": 0.0299,
+    "vjepa_vendi": 4.162,
+    "vjepa_vendi@4": 2.447
+  },
+  "DINO_naive64": {
+    "n": 4,
+    "vjepa_div": 0.0692,
+    "vjepa_vendi": 3.991
+  },
+  "DINO_naive32": {
+    "n": 4,
+    "vjepa_div": 0.0611,
+    "vjepa_vendi": 3.958
+  },
+  "DINO_prog48": {
+    "n": 4,
+    "vjepa_div": 0.0556,
+    "vjepa_vendi": 3.763
+  },
+  "DINO_prog16": {
+    "n": 4,
+    "vjepa_div": 0.0611,
+    "vjepa_vendi": 3.958
+  },
+  "CLIP_naive64": {
+    "n": 4,
+    "vjepa_div": 0.0632,
+    "vjepa_vendi": 3.488
+  },
+  "CLIP_naive32": {
+    "n": 4,
+    "vjepa_div": 0.06,
+    "vjepa_vendi": 3.483
+  },
+  "CLIP_prog48": {
+    "n": 4,
+    "vjepa_div": 0.0628,
+    "vjepa_vendi": 3.296
+  }
+}

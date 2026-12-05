@@ -1,0 +1,26 @@
+{
+  "vjepa": {
+    "random": 2.33,
+    "naive": 3.107,
+    "prog": 3.066,
+    "naive_wins": 50,
+    "prog_wins": 44,
+    "n": 50
+  },
+  "ds": {
+    "random": 2.427,
+    "naive": 2.992,
+    "prog": 2.831,
+    "naive_wins": 46,
+    "prog_wins": 40,
+    "n": 50
+  },
+  "lp": {
+    "random": 2.469,
+    "naive": 2.909,
+    "prog": 2.822,
+    "naive_wins": 50,
+    "prog_wins": 48,
+    "n": 50
+  }
+}

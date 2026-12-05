@@ -1,0 +1,29 @@
+{
+  "_rbf_sigma_vjepa": 0.0226,
+  "random": {
+    "n": 16,
+    "vjepa_div": 0.0299,
+    "vjepa_vendi": 4.162,
+    "vjepa_vendi@4": 2.447
+  },
+  "FINAL_64": {
+    "n": 4,
+    "vjepa_div": 0.0692,
+    "vjepa_vendi": 3.991
+  },
+  "FINAL_naive32": {
+    "n": 4,
+    "vjepa_div": 0.0582,
+    "vjepa_vendi": 3.954
+  },
+  "FINAL_prog32": {
+    "n": 4,
+    "vjepa_div": 0.0663,
+    "vjepa_vendi": 3.993
+  },
+  "OLD_clip_naive64": {
+    "n": 4,
+    "vjepa_div": 0.0603,
+    "vjepa_vendi": 3.886
+  }
+}

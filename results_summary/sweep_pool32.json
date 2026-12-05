@@ -1,0 +1,159 @@
+{
+  "default_selection": [
+    17,
+    26,
+    27,
+    30
+  ],
+  "grid_agreement": 0.1523,
+  "n_distinct": 53,
+  "one_at_a_time_flips": {
+    "lam": [
+      {
+        "value": "0.75",
+        "selection": [
+          15,
+          17,
+          27,
+          30
+        ]
+      },
+      {
+        "value": "3.0",
+        "selection": [
+          11,
+          17,
+          27,
+          30
+        ]
+      }
+    ],
+    "w_o_s": [
+      {
+        "value": "(0.25, 0.75)",
+        "selection": [
+          1,
+          2,
+          11,
+          27
+        ]
+      },
+      {
+        "value": "(0.75, 0.25)",
+        "selection": [
+          6,
+          17,
+          27,
+          30
+        ]
+      }
+    ],
+    "eo_scale": [
+      {
+        "value": "10.0",
+        "selection": [
+          11,
+          17,
+          27,
+          30
+        ]
+      }
+    ],
+    "es_scale": [
+      {
+        "value": "1.25",
+        "selection": [
+          6,
+          15,
+          27,
+          30
+        ]
+      }
+    ],
+    "w_mot_app": [
+      {
+        "value": "(0.25, 0.75)",
+        "selection": [
+          1,
+          17,
+          27,
+          30
+        ]
+      }
+    ]
+  },
+  "top_selections": [
+    {
+      "selection": [
+        6,
+        17,
+        27,
+        30
+      ],
+      "n_configs": 219
+    },
+    {
+      "selection": [
+        17,
+        26,
+        27,
+        30
+      ],
+      "n_configs": 111
+    },
+    {
+      "selection": [
+        11,
+        17,
+        27,
+        30
+      ],
+      "n_configs": 51
+    },
+    {
+      "selection": [
+        2,
+        11,
+        27,
+        30
+      ],
+      "n_configs": 48
+    },
+    {
+      "selection": [
+        1,
+        17,
+        27,
+        30
+      ],
+      "n_configs": 31
+    },
+    {
+      "selection": [
+        17,
+        23,
+        27,
+        30
+      ],
+      "n_configs": 31
+    },
+    {
+      "selection": [
+        1,
+        2,
+        11,
+        27
+      ],
+      "n_configs": 22
+    },
+    {
+      "selection": [
+        11,
+        17,
+        23,
+        27
+      ],
+      "n_configs": 17
+    }
+  ]
+}

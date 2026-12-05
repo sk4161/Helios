@@ -1,0 +1,22 @@
+{
+  "memfof": {
+    "random": 2.409,
+    "naive": 3.212,
+    "prog": 3.106,
+    "gi4": 3.183,
+    "rprog": 2.896,
+    "oneshot": 3.056,
+    "progx0": 3.224,
+    "proggen": 3.342
+  },
+  "cotracker": {
+    "random": 2.392,
+    "naive": 3.277,
+    "prog": 3.091,
+    "gi4": 3.316,
+    "rprog": 2.939,
+    "oneshot": 2.949,
+    "progx0": 3.28,
+    "proggen": 3.342
+  }
+}

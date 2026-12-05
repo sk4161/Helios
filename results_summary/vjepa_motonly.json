@@ -1,0 +1,39 @@
+{
+  "_rbf_sigma_vjepa": 0.0226,
+  "random": {
+    "n": 16,
+    "vjepa_div": 0.0299,
+    "vjepa_vendi": 4.162,
+    "vjepa_vendi@4": 2.447
+  },
+  "MOTONLY_naive64": {
+    "n": 4,
+    "vjepa_div": 0.0604,
+    "vjepa_vendi": 3.407
+  },
+  "MOTONLY_naive32": {
+    "n": 4,
+    "vjepa_div": 0.0503,
+    "vjepa_vendi": 2.99
+  },
+  "MOTONLY_prog48": {
+    "n": 4,
+    "vjepa_div": 0.055,
+    "vjepa_vendi": 3.385
+  },
+  "MOTONLY_prog16": {
+    "n": 4,
+    "vjepa_div": 0.0611,
+    "vjepa_vendi": 3.958
+  },
+  "WARPHYB_naive64": {
+    "n": 4,
+    "vjepa_div": 0.0632,
+    "vjepa_vendi": 3.488
+  },
+  "WARPHYB_naive32": {
+    "n": 4,
+    "vjepa_div": 0.06,
+    "vjepa_vendi": 3.483
+  }
+}

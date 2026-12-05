@@ -1,0 +1,188 @@
+{
+  "default_selection": [
+    27,
+    30,
+    34,
+    54
+  ],
+  "grid_agreement": 0.0041,
+  "n_distinct": 93,
+  "one_at_a_time_flips": {
+    "lam": [
+      {
+        "value": "0.75",
+        "selection": [
+          27,
+          30,
+          54,
+          56
+        ]
+      },
+      {
+        "value": "3.0",
+        "selection": [
+          27,
+          34,
+          50,
+          54
+        ]
+      }
+    ],
+    "w_o_s": [
+      {
+        "value": "(0.25, 0.75)",
+        "selection": [
+          34,
+          45,
+          53,
+          54
+        ]
+      },
+      {
+        "value": "(0.75, 0.25)",
+        "selection": [
+          27,
+          30,
+          54,
+          56
+        ]
+      }
+    ],
+    "w_dir": [
+      {
+        "value": "0.3",
+        "selection": [
+          27,
+          48,
+          54,
+          59
+        ]
+      }
+    ],
+    "eo_scale": [
+      {
+        "value": "2.5",
+        "selection": [
+          27,
+          30,
+          54,
+          56
+        ]
+      },
+      {
+        "value": "10.0",
+        "selection": [
+          27,
+          34,
+          50,
+          54
+        ]
+      }
+    ],
+    "es_scale": [
+      {
+        "value": "1.25",
+        "selection": [
+          27,
+          30,
+          48,
+          54
+        ]
+      }
+    ],
+    "w_mot_app": [
+      {
+        "value": "(0.25, 0.75)",
+        "selection": [
+          27,
+          30,
+          54,
+          56
+        ]
+      },
+      {
+        "value": "(0.75, 0.25)",
+        "selection": [
+          27,
+          48,
+          54,
+          59
+        ]
+      }
+    ]
+  },
+  "top_selections": [
+    {
+      "selection": [
+        27,
+        30,
+        54,
+        56
+      ],
+      "n_configs": 241
+    },
+    {
+      "selection": [
+        27,
+        30,
+        48,
+        54
+      ],
+      "n_configs": 72
+    },
+    {
+      "selection": [
+        27,
+        34,
+        50,
+        54
+      ],
+      "n_configs": 64
+    },
+    {
+      "selection": [
+        27,
+        48,
+        54,
+        62
+      ],
+      "n_configs": 23
+    },
+    {
+      "selection": [
+        27,
+        32,
+        48,
+        54
+      ],
+      "n_configs": 19
+    },
+    {
+      "selection": [
+        27,
+        48,
+        54,
+        59
+      ],
+      "n_configs": 17
+    },
+    {
+      "selection": [
+        27,
+        32,
+        34,
+        50
+      ],
+      "n_configs": 17
+    },
+    {
+      "selection": [
+        8,
+        34,
+        50,
+        53
+      ],
+      "n_configs": 15
+    }
+  ]
+}

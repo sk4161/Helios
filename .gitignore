@@ -10,9 +10,6 @@
 *.ckpt
 *.safetensors
 *.backup
-*.pt
-*.pth
-*.ckpt
 *.pkl
 *.html
 *.pdf
@@ -25,6 +22,9 @@
 poetry.lock
 __pycache__/
 *.cache*
+.mypy_cache/
+.venv/
+logs/
 *temp_path*
 *_ckpt
 *_results
@@ -34,14 +34,16 @@ __pycache__/
 .gradio
 ablation_*
 cache
+cache_*/
 wandb
-output_helios
+output_helios/
 AMT-S.yaml
 bpe_simple_vocab_16e6.txt
 Videoreward
 1_formal_ckpts
 demo_data
 BestWishYSH
+BestWishYsh/
 
 *.npy
 *.mp4
@@ -49,3 +51,15 @@ BestWishYSH
 *.png
 *.json
 .torchinductor_cache*/
+
+# Tracked control-plane, paper, prompts, and lightweight summaries
+!.agents/**
+!.claude/**
+!.githooks/**
+!docs/**
+!paper/**
+!prompts_mgb/**
+!prompts_mgb50/**
+!results_summary/*.json
+!results_summary/*.md
+!results_summary/*.csv
