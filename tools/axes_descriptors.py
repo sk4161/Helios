@@ -78,6 +78,12 @@ def main():
         buf = PyVideoReader(str(p), threads=0).decode()
         frames = torch.from_numpy(buf).permute(0, 3, 1, 2).contiguous()
         m = pp.sam2_track(predictor, str(p), bbox, device)
+        # torchvision RAFT needs both sides >= 128 px; bilinearly upsample low-res
+        # previews (adds no information, so preview fidelity is still what's measured)
+        if min(frames.shape[-2:]) < 128:
+            frames = torch.nn.functional.interpolate(
+                frames.float(), scale_factor=2, mode="bilinear", align_corners=False
+            ).round_().clamp_(0, 255).to(torch.uint8)
         f = compute_flow_raft(raft, frames, device, batch=8, num_flow_updates=8,
                               compute_dtype=torch.bfloat16)
         f = compensated_flow_warp(raft, frames, m, device, flow1=f)
