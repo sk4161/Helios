@@ -1,0 +1,41 @@
+{
+ "updated": "2026-12-05 16:12",
+ "note": "Helios progressive group selection; details in docs/STATE.md and docs/notebook/2026-12-05.md.",
+ "you": [
+  {
+   "id": "D1",
+   "title": "Delete obsolete kashiwa100:~/Helios (363 MB, 246 deleted tracked files) and keep kashiwa100:~/Helios_abci as sole Domain A worker",
+   "status": "todo",
+   "detail": "All 6 unpushed commits (df0e248), paper draft, prompts, and lightweight summaries are now synced to WSL2 ~/Helios and pushed to origin/feat/progressive-pruning.",
+   "file": "docs/STATE.md"
+  },
+  {
+   "id": "D2",
+   "title": "Confirm target venue and LaTeX writing setup under paper/",
+   "status": "todo",
+   "detail": "paper/draft_intro_related.md (2026-07-08, 178 lines) exists; Method and Experiments sections and LaTeX template remain to be set up.",
+   "file": "paper/draft_intro_related.md"
+  },
+  {
+   "id": "D3",
+   "title": "Confirm remaining experiments needed before paper submission",
+   "status": "todo",
+   "detail": "Latest 2026-07-22 motion_alt_summary.json shows proggen (3.342) and progx0 (3.224-3.280) ahead of naive on MEMFOF/CoTracker; confirm whether to scale proggen/progx0 to all 50 mgb50 scenes or add ablations/user study.",
+   "file": "results_summary/motion_alt_summary.json"
+  }
+ ],
+ "claude": [
+  {
+   "title": "After D1-D3 are decided, sync kashiwa100:~/Helios_abci to origin/feat/progressive-pruning and begin writing/experiments from a fresh ~/Helios session",
+   "status": "todo",
+   "file": "docs/STATE.md"
+  }
+ ],
+ "running": [],
+ "done": [
+  {
+   "title": "Audited kashiwa100:~/Helios, kashiwa100:~/Helios_abci, and ABCI; consolidated Helios into WSL2 control-plane hub ~/Helios with agentic-sfm/visllm harness",
+   "file": "docs/wsl_local_hub.md"
+  }
+ ]
+}

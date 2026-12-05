@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "deny": [
+      "write_file(frozen)",
+      "command(regex:.*\\bpkill\\b[^|;&]*\\s-[a-zA-Z]*f\\b.*)",
+      "command(regex:.*\\bkill\\b[^;]*(\\$\\(|`)\\s*pgrep\\b[^)`]*\\s-[a-zA-Z]*f\\b.*)",
+      "command(regex:.*\\bpgrep\\s+-[a-zA-Z]*f\\b[^|]*\\|\\s*xargs[^|]*\\bkill\\b.*)",
+      "command(regex:.*\\b(while|until)\\b[^;]*\\bpgrep\\s+-[a-zA-Z]*f\\b.*)"
+    ]
+  }
+}

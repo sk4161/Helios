@@ -1,0 +1,11 @@
+{
+  "entries": [
+    {
+      "path": ".claude/skills",
+      "exclude": [
+        "model-budget",
+        "neon"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+#!/bin/bash
+# privacy check before every commit (scripts/dev/privacy_check.py); enable with: git config core.hooksPath .githooks
+exec python3 "$(git rev-parse --show-toplevel)/scripts/dev/privacy_check.py"
